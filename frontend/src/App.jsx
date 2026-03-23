@@ -5,8 +5,53 @@ import { RiRobot2Line, RiRobot2Fill } from "react-icons/ri";
 import { LuMessageSquarePlus, LuTrash2 } from "react-icons/lu";
 import { BsArrowUpCircleFill, BsPaperclip } from "react-icons/bs";
 
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || "http://localhost:6060";
+const CHATBOT_API_BASE_STORAGE_KEY = "standalone_chatbot_api_base";
 const SESSION_STORAGE_KEY = "standalone_chatbot_session_id";
+const MAX_FILE_SIZE = 50 * 1024 * 1024;
+
+let preferredApiBase = null;
+
+const getStoredApiBase = () => {
+  if (preferredApiBase) {
+    return preferredApiBase;
+  }
+
+  try {
+    preferredApiBase = localStorage.getItem(CHATBOT_API_BASE_STORAGE_KEY);
+  } catch {
+    preferredApiBase = null;
+  }
+
+  return preferredApiBase;
+};
+
+const setStoredApiBase = (baseUrl) => {
+  preferredApiBase = baseUrl || null;
+
+  try {
+    if (baseUrl) {
+      localStorage.setItem(CHATBOT_API_BASE_STORAGE_KEY, baseUrl);
+    } else {
+      localStorage.removeItem(CHATBOT_API_BASE_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage failures.
+  }
+};
+
+const getApiBaseCandidates = () =>
+  Array.from(
+    new Set(
+      [
+        getStoredApiBase(),
+        import.meta.env.VITE_API_BASE_URL,
+        "http://localhost:6060",
+        typeof window !== "undefined" && window.location?.hostname
+          ? `http://${window.location.hostname}:6060`
+          : null,
+      ].filter(Boolean)
+    )
+  );
 
 const formatSidebarTime = (value) => {
   if (!value) return "";
@@ -38,12 +83,46 @@ const getSessionId = () => {
   return nextId;
 };
 
-const api = axios.create({
-  baseURL: API_BASE_URL,
-  headers: {
-    "Content-Type": "application/json",
-  },
-});
+const requestApi = async (config) => {
+  let lastError = null;
+
+  for (const baseURL of getApiBaseCandidates()) {
+    try {
+      const response = await axios({
+        baseURL,
+        ...config,
+        headers: {
+          "Content-Type": "application/json",
+          ...(config.headers || {}),
+        },
+      });
+
+      setStoredApiBase(baseURL);
+      return response;
+    } catch (error) {
+      lastError = error;
+    }
+  }
+
+  throw lastError;
+};
+
+const resolveAssetUrl = (value) => {
+  if (!value) {
+    return value;
+  }
+
+  if (/^https?:\/\//i.test(value) || value.startsWith("data:")) {
+    return value;
+  }
+
+  const baseUrl = getStoredApiBase() || getApiBaseCandidates()[0];
+  if (!baseUrl) {
+    return value;
+  }
+
+  return `${baseUrl.replace(/\/$/, "")}/${value.replace(/^\//, "")}`;
+};
 
 const readFileAsDataUrl = (file) =>
   new Promise((resolve, reject) => {
@@ -64,6 +143,7 @@ function App() {
   const [selectedFile, setSelectedFile] = useState(null);
   const fileInputRef = useRef(null);
   const messagesEndRef = useRef(null);
+  const hasBootstrappedRef = useRef(false);
 
   const activeConversation = useMemo(
     () =>
@@ -79,11 +159,40 @@ function App() {
     });
   };
 
+  const createSpace = async ({ makeActive = true } = {}) => {
+    const response = await requestApi({
+      method: "post",
+      url: "/api/chatbot/conversations",
+      data: {
+        sessionId,
+        title: "New space",
+      },
+    });
+    const created = response.data?.conversation;
+
+    if (!created?._id) {
+      throw new Error("Conversation not created");
+    }
+
+    await loadConversations(makeActive ? created._id : null);
+    return created;
+  };
+
   const loadConversations = async (nextConversationId = null) => {
     try {
       setSidebarLoading(true);
-      const response = await api.get(`/api/chatbot/conversations/${sessionId}`);
+      const response = await requestApi({
+        method: "get",
+        url: `/api/chatbot/conversations/${sessionId}`,
+      });
       const nextConversations = response.data?.conversations || [];
+
+      if (!nextConversations.length && !hasBootstrappedRef.current) {
+        hasBootstrappedRef.current = true;
+        await createSpace();
+        return;
+      }
+
       setConversations(nextConversations);
 
       if (nextConversationId) {
@@ -115,7 +224,9 @@ function App() {
     }
 
     try {
-      const response = await api.get(`/api/chatbot/messages/${sessionId}`, {
+      const response = await requestApi({
+        method: "get",
+        url: `/api/chatbot/messages/${sessionId}`,
         params: { conversationId },
       });
       setMessages(response.data?.messages || []);
@@ -139,15 +250,7 @@ function App() {
 
   const handleCreateSpace = async () => {
     try {
-      const response = await api.post("/api/chatbot/conversations", {
-        sessionId,
-        title: "New space",
-      });
-      const created = response.data?.conversation;
-      if (!created?._id) {
-        throw new Error("Conversation not created");
-      }
-      await loadConversations(created._id);
+      await createSpace();
       setMessages([]);
     } catch (error) {
       toast.error("Unable to create a new space.");
@@ -158,7 +261,9 @@ function App() {
     event.stopPropagation();
 
     try {
-      await api.delete(`/api/chatbot/conversations/${conversationId}`, {
+      await requestApi({
+        method: "delete",
+        url: `/api/chatbot/conversations/${conversationId}`,
         params: { sessionId },
       });
 
@@ -171,7 +276,9 @@ function App() {
         const nextActiveId = remaining[0]?._id || null;
         setActiveConversationId(nextActiveId);
         if (!nextActiveId) {
+          hasBootstrappedRef.current = false;
           setMessages([]);
+          await loadConversations();
         }
       }
     } catch (error) {
@@ -200,14 +307,18 @@ function App() {
         fileSize = selectedFile.size;
       }
 
-      const response = await api.post("/api/chatbot/message", {
-        sessionId,
-        conversationId: activeConversationId,
-        message: trimmedInput,
-        image,
-        fileName,
-        fileType,
-        fileSize,
+      const response = await requestApi({
+        method: "post",
+        url: "/api/chatbot/message",
+        data: {
+          sessionId,
+          conversationId: activeConversationId,
+          message: trimmedInput,
+          image,
+          fileName,
+          fileType,
+          fileSize,
+        },
       });
 
       const conversation = response.data?.conversation;
@@ -216,6 +327,9 @@ function App() {
 
       setInput("");
       setSelectedFile(null);
+      if (fileInputRef.current) {
+        fileInputRef.current.value = "";
+      }
 
       if (conversation?._id) {
         setActiveConversationId(conversation._id);
@@ -240,6 +354,27 @@ function App() {
     if (!file) {
       return;
     }
+
+    const allowedTypes = [
+      "application/pdf",
+      "image/jpeg",
+      "image/png",
+      "image/webp",
+      "image/gif",
+    ];
+
+    if (!allowedTypes.includes(file.type)) {
+      toast.error("Please upload a PDF or image report.");
+      event.target.value = "";
+      return;
+    }
+
+    if (file.size > MAX_FILE_SIZE) {
+      toast.error("File size must be 50MB or smaller.");
+      event.target.value = "";
+      return;
+    }
+
     setSelectedFile(file);
   };
 
@@ -252,7 +387,6 @@ function App() {
           </div>
           <div>
             <h1>Dr. Jii AI</h1>
-            <p>Standalone chatbot</p>
           </div>
         </div>
 
@@ -324,12 +458,18 @@ function App() {
               <div className="empty-state-icon">
                 <RiRobot2Fill />
               </div>
-              <h3>Start a conversation</h3>
-              <p>Your saved spaces and message history will appear here.</p>
+              <h3>Preparing your chat</h3>
+              <p>Dr. Jii is getting the conversation ready.</p>
             </div>
           ) : (
             messages.map((message) => {
               const isBot = message.role === "assistant";
+              const attachmentUrl = resolveAssetUrl(message.image);
+              const isPdf = message.fileType === "application/pdf";
+              const isImage = Boolean(
+                message.image &&
+                  (!message.fileType || message.fileType.startsWith("image/"))
+              );
               return (
                 <div
                   key={message._id}
@@ -349,14 +489,34 @@ function App() {
                     {message.message ? (
                       <p className="message-text">{message.message}</p>
                     ) : null}
-                    {message.image ? (
+                    {message.image && isImage ? (
                       <a
-                        href={message.image}
+                        href={attachmentUrl}
                         target="_blank"
                         rel="noreferrer"
-                        className="attachment-link"
+                        className="attachment-preview"
                       >
-                        {message.fileName || "Open attachment"}
+                        <img
+                          src={attachmentUrl}
+                          alt={message.fileName || "Uploaded report"}
+                          className="attachment-image"
+                        />
+                        <span className="attachment-link">
+                          {message.fileName || "Open attachment"}
+                        </span>
+                      </a>
+                    ) : null}
+                    {message.image && isPdf ? (
+                      <a
+                        href={attachmentUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="attachment-card"
+                      >
+                        <span className="attachment-card-label">PDF Report</span>
+                        <span className="attachment-link">
+                          {message.fileName || "Open attachment"}
+                        </span>
                       </a>
                     ) : null}
                   </div>
@@ -375,7 +535,16 @@ function App() {
         {selectedFile ? (
           <div className="selected-file">
             <span>{selectedFile.name}</span>
-            <button onClick={() => setSelectedFile(null)}>Remove</button>
+            <button
+              onClick={() => {
+                setSelectedFile(null);
+                if (fileInputRef.current) {
+                  fileInputRef.current.value = "";
+                }
+              }}
+            >
+              Remove
+            </button>
           </div>
         ) : null}
 
@@ -391,6 +560,7 @@ function App() {
             ref={fileInputRef}
             type="file"
             className="hidden-input"
+            accept=".pdf,image/png,image/jpeg,image/webp,image/gif"
             onChange={onFileChange}
           />
           <input

@@ -1,10 +1,12 @@
 import { v4 as uuidv4 } from "uuid";
 import ChatbotConversation from "../models/ChatbotConversation.js";
 import Message from "../models/Message.js";
-import { cloudinaryUploadDataUrl } from "../utils/cloudinary.js";
+import { uploadDataUrl } from "../utils/cloudinary.js";
 
 const MAX_FILE_SIZE = 50 * 1024 * 1024;
 const DEFAULT_CONVERSATION_TITLE = "New space";
+const DEFAULT_WELCOME_MESSAGE =
+  "Hello! I'm Dr. Jii: Ai Assistant. How can I assist you today? You can ask me about medical information, appointments, or general questions.";
 
 const fillerPhrases = [
   "i am",
@@ -207,10 +209,23 @@ const buildAssistantResponse = (message) => {
   return `I can help with general medical guidance, but I am not a substitute for a doctor. Based on what you shared about "${trimmedMessage}", tell me the symptoms, how long this has been happening, your age, and any medicines or conditions you already have so I can guide you better.`;
 };
 
+const buildAttachmentAcknowledgement = (fileName) =>
+  `I received your report${fileName ? ` "${fileName}"` : ""}. Please share what you would like me to help review, such as symptoms, test values, or the main concern.`;
+
 const resolveSessionId = (req) =>
   req.body?.sessionId || req.params?.sessionId || req.query?.sessionId;
 
+const getRequestBaseUrl = (req) => {
+  const publicBaseUrl = process.env.PUBLIC_APP_URL || process.env.PUBLIC_BASE_URL;
+  if (publicBaseUrl) {
+    return publicBaseUrl.replace(/\/$/, "");
+  }
+
+  return `${req.protocol}://${req.get("host")}`;
+};
+
 const uploadAttachmentIfPresent = async ({
+  req,
   image,
   fileName,
   fileSize,
@@ -227,7 +242,7 @@ const uploadAttachmentIfPresent = async ({
     ? `${uuidv4()}_${fileName}`
     : `${uuidv4()}_attachment`;
 
-  return cloudinaryUploadDataUrl(image, safeFileName);
+  return uploadDataUrl(image, safeFileName, getRequestBaseUrl(req));
 };
 
 const getConversationForSession = async (conversationId, sessionId) => {
@@ -255,6 +270,24 @@ const upsertConversationMetadata = async (conversation, message, fallbackLabel) 
   await conversation.save();
 };
 
+const createConversationWithWelcomeMessage = async (sessionId) => {
+  const conversation = await ChatbotConversation.create({
+    sessionId,
+    title: DEFAULT_CONVERSATION_TITLE,
+    lastMessage: DEFAULT_WELCOME_MESSAGE,
+    lastMessageAt: new Date(),
+  });
+
+  await Message.create({
+    sessionId,
+    conversationId: conversation._id,
+    role: "assistant",
+    message: DEFAULT_WELCOME_MESSAGE,
+  });
+
+  return conversation;
+};
+
 export const createChatbotConversation = async (req, res) => {
   try {
     const sessionId = resolveSessionId(req);
@@ -266,12 +299,7 @@ export const createChatbotConversation = async (req, res) => {
       });
     }
 
-    const conversation = await ChatbotConversation.create({
-      sessionId,
-      title: DEFAULT_CONVERSATION_TITLE,
-      lastMessage: "",
-      lastMessageAt: new Date(),
-    });
+    const conversation = await createConversationWithWelcomeMessage(sessionId);
 
     return res.status(201).json({
       success: true,
@@ -430,6 +458,7 @@ export const sendChatbotMessage = async (req, res) => {
     let uploadedFileUrl = null;
     if (image) {
       uploadedFileUrl = await uploadAttachmentIfPresent({
+        req,
         image,
         fileName,
         fileSize,
@@ -447,7 +476,9 @@ export const sendChatbotMessage = async (req, res) => {
       fileSize,
     });
 
-    const botReply = buildAssistantResponse(trimmedMessage);
+    const botReply = trimmedMessage
+      ? buildAssistantResponse(trimmedMessage)
+      : buildAttachmentAcknowledgement(fileName);
 
     const botMessage = await Message.create({
       sessionId,

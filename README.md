@@ -1,4 +1,4 @@
-# Standalone AI Chatbot
+#  AI Chatbot
 
 This folder contains a standalone extraction of the Avijo AI chatbot as a separate frontend and backend.
 
@@ -29,6 +29,19 @@ Copy:
 
 - `frontend/.env.example` to `frontend/.env`
 - `backend/.env.example` to `backend/.env`
+
+Backend now supports these Mongo environment variable names:
+
+- `MONGO_URI`
+- `MONGO_URI_BACKUP`
+- `MONGO_URL`
+
+For deployment:
+
+- set `FRONTEND_URL` or `CORS_ORIGIN` to your frontend origin
+- set `PUBLIC_APP_URL` to the public backend URL if you want local attachment fallback URLs to be absolute
+
+If Cloudinary is not configured, uploaded attachments are saved locally under `backend/uploads/` and served from `/uploads`.
 
 ## Main features included
 

@@ -303,6 +303,38 @@ input {
   font-weight: 700;
 }
 
+.attachment-preview,
+.attachment-card {
+  margin-top: 12px;
+  display: inline-flex;
+  flex-direction: column;
+  gap: 8px;
+  color: inherit;
+  text-decoration: none;
+}
+
+.attachment-image {
+  max-width: min(280px, 100%);
+  border-radius: 14px;
+  border: 1px solid #bae6fd;
+  display: block;
+}
+
+.attachment-card {
+  padding: 12px 14px;
+  border-radius: 14px;
+  border: 1px solid #bae6fd;
+  background: rgba(255, 255, 255, 0.8);
+}
+
+.attachment-card-label {
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #0369a1;
+}
+
 .message-status {
   padding: 0 6px;
 }
